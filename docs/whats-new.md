@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Scripts: deleting another mask's last component keeps the selected mask
+- `mask.component` with `action: "delete"` on the only component of a mask that is not the selected one deletes
+  that mask and leaves the selection alone. Before, the selection jumped to the last mask, so a following command
+  without an `id` edited the wrong one. The Masking panel was not affected.
+
 ### The Keyword List follows a keyword renamed in the sidebar
 - Renaming a keyword from the left panel's Keywords section (right-click → **Rename Keyword…**) left the Keyword
   List in the right panel on the old name: the renamed level folded shut, nothing was picked any more, **−** went
