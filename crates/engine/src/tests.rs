@@ -36,6 +36,7 @@ mod focus_scan;
 mod folder_metadata;
 mod folders;
 mod forget_local;
+mod fuji;
 mod history_cursor;
 mod hold_view;
 mod ids_params;
@@ -54,6 +55,7 @@ mod look_profiles;
 mod map;
 mod mask_effects;
 mod mask_geometry;
+mod mask_limit;
 mod merge;
 mod move_to_share;
 mod negative;
@@ -91,6 +93,7 @@ mod vectorscope;
 mod view_follow;
 mod view_reconcile;
 mod waveform;
+mod wb_selector;
 pub(super) mod xmp;
 
 pub(crate) struct TestDir(std::path::PathBuf);
@@ -2865,6 +2868,45 @@ fn mask_components_invert_duplicate_rename_change_mode_and_delete() {
     assert_eq!(s.active_mask, None);
 }
 
+/// Deleting the last component of another mask (by id) deletes that mask and keeps the selection;
+/// deleting the selected mask's last component moves the selection to a mask that is left.
+#[test]
+fn mask_component_delete_of_another_mask_keeps_the_selection() {
+    let mut s = demo();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        s.execute("mask.add", &json!({"kind": "linear"})).unwrap();
+        ids.push(s.active_mask.unwrap());
+    }
+    let has = |s: &Session, id: u32| active_dev(s).masks.iter().any(|m| m.id == id);
+    s.execute("mask.select", &json!({"id": ids[0]})).unwrap();
+    let out = s.execute("mask.component", &json!({"id": ids[1], "component": 0, "action": "delete"})).unwrap();
+    assert!(!has(&s, ids[1]));
+    assert_eq!(s.active_mask, Some(ids[0]));
+    assert_eq!(out["activeMask"], json!(ids[0]));
+    s.execute("mask.component", &json!({"component": 0, "action": "delete"})).unwrap();
+    assert!(!has(&s, ids[0]));
+    assert_eq!(s.active_mask, Some(ids[2]));
+}
+
+/// Undoing "add mask" leaves the mask it took away selected; deleting another mask's last component then selects
+/// a mask that exists.
+#[test]
+fn mask_component_delete_replaces_a_selection_that_undo_took_away() {
+    let mut s = demo();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        s.execute("mask.add", &json!({"kind": "linear"})).unwrap();
+        ids.push(s.active_mask.unwrap());
+    }
+    s.undo_step().unwrap();
+    let left = |s: &Session| active_dev(s).masks.iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(left(&s), ids[..2]);
+    s.execute("mask.component", &json!({"id": ids[1], "component": 0, "action": "delete"})).unwrap();
+    assert_eq!(left(&s), ids[..1]);
+    assert_eq!(s.active_mask, Some(ids[0]));
+}
+
 #[test]
 fn curve_reset_by_channel_and_whole() {
     let mut s = demo();
@@ -2985,6 +3027,43 @@ fn face_job_follows_rotate_right() {
     // the rotated photo is h × w pixels
     let (pw, ph) = ((r.x1 - r.x0) * h, (r.y1 - r.y0) * w);
     assert!((pw - ph).abs() < 1e-6 * w.max(h), "square in rotated pixels: {pw} × {ph}");
+}
+
+/// Rotate Right turns the photo clockwise as it is shown, mirrored or not: the flips come after the
+/// turn, so a quarter turn carries a left-to-right mirror over to top-to-bottom. Before, the flag
+/// stayed where it was and a photo mirrored once turned the other way.
+#[test]
+fn rotate_turns_a_mirrored_photo_the_way_it_is_asked() {
+    use lightcraft_geom::Orientation;
+    let mut s = demo();
+    let id = s.active().unwrap();
+    let flips = |s: &Session| {
+        let d = s.develop_of(id).unwrap();
+        (d.orientation, d.crop.flip_h, d.crop.flip_v)
+    };
+    let start = flips(&s).0;
+    s.execute("photo.flipHorizontal", &json!({})).unwrap();
+    s.execute("photo.rotateRight", &json!({})).unwrap();
+    assert_eq!(flips(&s), (start.rotated(true), false, true));
+    // where a point of the stored photo is shown: turned clockwise, then mirrored top to bottom, is
+    // the mirrored photo turned clockwise
+    let shown = |o: Orientation, (h, v): (bool, bool), (x, y): (f64, f64)| {
+        let (x, y) = o.map(x, y, 1.0, 1.0);
+        (if h { 1.0 - x } else { x }, if v { 1.0 - y } else { y })
+    };
+    let p = (0.2, 0.3);
+    let mirrored = shown(start, (true, false), p);
+    let turned = Orientation::Normal.rotated(true).map(mirrored.0, mirrored.1, 1.0, 1.0);
+    let (o, h, v) = flips(&s);
+    let now = shown(o, (h, v), p);
+    assert!((now.0 - turned.0).abs() < 1e-12 && (now.1 - turned.1).abs() < 1e-12, "{now:?} vs {turned:?}");
+    // and back
+    s.execute("photo.rotateLeft", &json!({})).unwrap();
+    assert_eq!(flips(&s), (start, true, false));
+    // both flips are half a turn, which a quarter turn leaves alone
+    s.execute("photo.flipVertical", &json!({})).unwrap();
+    s.execute("photo.rotateRight", &json!({})).unwrap();
+    assert_eq!(flips(&s), (start.rotated(true), true, true));
 }
 
 /// Selecting an id that is not in the library is an error, and the selection stays as it was
